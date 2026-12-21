@@ -1,0 +1,54 @@
+name: tmp-ci
+on:
+  push:
+    branches: ['ci/**']
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        ports: ['54320:5432']
+        env: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: password, POSTGRES_DB: testdb}
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      POSTGRES_PLUGIN_BIN: ${{ github.workspace }}/target/debug/postgresql-plugin
+      PG_PLUGIN_TEST_HOST: 127.0.0.1
+      PG_PLUGIN_TEST_PORT: 54320
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with: {components: 'rustfmt, clippy'}
+      - run: cargo fmt --all -- --check
+      - run: npx --yes markdownlint-cli "**/*.md"
+      - run: cargo build
+      - name: unit
+        if: '!cancelled()'
+        run: cargo test --lib --bins
+      - name: clippy
+        if: '!cancelled()'
+        run: cargo clippy --all-targets -- -D warnings
+      - name: live_db
+        if: '!cancelled()'
+        timeout-minutes: 10
+        run: cargo test --test live_db -- --test-threads=1
+      - name: client_live_tests
+        if: '!cancelled()'
+        timeout-minutes: 15
+        run: >-
+          cargo test --locked --lib client_live_tests -- --ignored --test-threads=1
+          --skip unix_socket_dials_socket_not_tcp --skip prefer_unset_negotiates_tls_not_plaintext
+          --skip client_live_tests::podman::
+      - name: PgBouncer 1.23 in transaction mode
+        if: '!cancelled()'
+        timeout-minutes: 8
+        run: |
+          docker run -d --name pgb --network host -e LISTEN_PORT=64331 -e DB_HOST=127.0.0.1 -e DB_PORT=54320 \
+            -e DB_USER=postgres -e DB_PASSWORD=password -e POOL_MODE=transaction -e AUTH_TYPE=plain \
+            -e ADMIN_USERS=postgres -e DEFAULT_POOL_SIZE=10 -e MAX_PREPARED_STATEMENTS=200 \
+            docker.io/edoburu/pgbouncer:v1.23.1-p3
+          for i in $(seq 30); do pg_isready -h 127.0.0.1 -p 64331 && break; sleep 1; done
+          docker logs pgb | tail -5
+          PG_PLUGIN_TEST_PORT=64331 cargo test --locked --lib -- --ignored --test-threads=1 \
+            every_path_reports_column_sources a_failed_or_stalled_lookup a_failed_commit_behind_a_pooler

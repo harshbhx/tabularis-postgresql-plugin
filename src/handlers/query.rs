@@ -1981,7 +1981,7 @@ pub(crate) async fn exec_query_on_client(
             .iter()
             .map(|c| c.name().to_string())
             .collect();
-        let origins = if wants_origins {
+        let origins = if true {
             column_origins::origins_of(described_columns)
         } else {
             Vec::new()
